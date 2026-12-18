@@ -966,6 +966,10 @@ struct SitcomOption {
     position: u64,
 }
 
+#[cfg(test)]
+#[path = "jellyfin_auth_tests.rs"]
+mod jellyfin_auth_tests;
+
 struct Jellyfin {
     base: String,
     key: String,
@@ -994,7 +998,7 @@ impl Jellyfin {
         let url = format!("{}{}", self.base, path);
         let mut res = Self::agent()
             .get(&url)
-            .header("X-Emby-Token", &self.key)
+            .header("Authorization", &format!("MediaBrowser Token=\"{}\"", url_encode(&self.key)))
             .call()
             .map_err(|e| format!("Jellyfin server: {e}"))?;
         let body = res.body_mut().read_to_string().map_err(|e| format!("Jellyfin server: {e}"))?;
@@ -1005,7 +1009,7 @@ impl Jellyfin {
         let url = format!("{}{}", self.base, path);
         Self::agent()
             .post(&url)
-            .header("X-Emby-Token", &self.key)
+            .header("Authorization", &format!("MediaBrowser Token=\"{}\"", url_encode(&self.key)))
             .send_empty()
             .map_err(|e| format!("Jellyfin server: {e}"))?;
         Ok(())
