@@ -970,6 +970,10 @@ struct SitcomOption {
 #[path = "jellyfin_auth_tests.rs"]
 mod jellyfin_auth_tests;
 
+#[cfg(test)]
+#[path = "jellyfin_sitcom_tests.rs"]
+mod jellyfin_sitcom_tests;
+
 struct Jellyfin {
     base: String,
     key: String,
@@ -1152,6 +1156,76 @@ impl Jellyfin {
             if !options.is_empty() {
                 break;
             }
+        }
+        // Only consult the library after BOTH priority queues have no sitcom candidate.
+        if !options.is_empty() {
+            return Ok(options);
+        }
+        let mut offset = 0;
+        loop {
+            let response = self.get(&format!(
+                "/Items?userId={user}&recursive=true&includeItemTypes=Series&fields=Genres,Tags&enableUserData=true&sortBy=SortName&sortOrder=Ascending&limit={PAGE_SIZE}&startIndex={offset}&enableImages=false"
+            ))?;
+            let series = response["Items"].as_array()
+                .ok_or("Jellyfin did not return series metadata")?;
+            for show in series {
+                if !["Genres", "Tags"].iter().any(|field| {
+                    show[*field].as_array().into_iter().flatten().any(|value| {
+                        value.as_str().is_some_and(|label| label.trim().eq_ignore_ascii_case("sitcom"))
+                    })
+                }) {
+                    continue;
+                }
+                let Some(id) = show["Id"].as_str().filter(|id| !id.is_empty()) else { continue; };
+                let Some(name) = show["Name"].as_str().filter(|name| !name.is_empty()) else { continue; };
+                let mut episodes = Vec::new();
+                let mut episode_offset = 0;
+                loop {
+                    let page = self.get(&format!(
+                        "/Shows/{}/Episodes?userId={user}&enableUserData=true&isMissing=false&limit={PAGE_SIZE}&startIndex={episode_offset}&enableImages=false",
+                        url_encode(id)
+                    ))?;
+                    let items = page["Items"].as_array()
+                        .ok_or("Jellyfin did not return an episode list")?;
+                    episodes.extend(items.iter().filter(|episode| {
+                        episode["ParentIndexNumber"].as_u64().is_some_and(|n| n > 0)
+                            && episode["IndexNumber"].as_u64().is_some_and(|n| n > 0)
+                            && episode["IsMissing"].as_bool() != Some(true)
+                            && episode["LocationType"].as_str() != Some("Virtual")
+                    }).cloned());
+                    if items.len() < PAGE_SIZE { break; }
+                    episode_offset += items.len();
+                }
+                // Series Played=false does NOT mean unstarted. Require episode-level evidence.
+                if !episodes.iter().any(|episode| {
+                    episode["UserData"]["Played"].as_bool() == Some(true)
+                        || episode["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0) > 0
+                }) {
+                    continue;
+                }
+                episodes.sort_by_key(|episode| (
+                    episode["ParentIndexNumber"].as_u64().unwrap_or(0),
+                    episode["IndexNumber"].as_u64().unwrap_or(0),
+                    episode["Id"].as_str().unwrap_or("").to_string(),
+                ));
+                let Some(episode) = episodes.iter().find(|episode| {
+                    episode["UserData"]["Played"].as_bool() == Some(false)
+                        && episode["UserData"]["PlaybackPositionTicks"].as_u64() == Some(0)
+                        && episode["Id"].as_str().is_some_and(|id| !id.is_empty())
+                }) else { continue; };
+                let mut episode = episode.clone();
+                episode["SeriesName"] = name.into();
+                options.push(SitcomOption {
+                    series_id: id.to_string(),
+                    series_name: name.to_string(),
+                    episode_id: episode["Id"].as_str().unwrap().to_string(),
+                    label: Self::episode_label(&episode),
+                    position: 0,
+                });
+                if options.len() >= limit { return Ok(options); }
+            }
+            if series.len() < PAGE_SIZE { break; }
+            offset += series.len();
         }
         Ok(options)
     }
