@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (prepared; not released)
+
+- Add authenticated GET-only, user-scoped Movie/Series catalog and deterministic exact/whole-word partial title resolution. Ambiguous or missing titles return clarification without launching the TV; stable IDs cannot bypass user or media-type scope.
+- Named Series playback defaults to resume: preserve a matching TV queue (Unpause only when paused), otherwise Continue Watching with positive ticks, valid Next Up, then explicit episode history. Only `mode:start` deliberately restarts. Explicit episodes require season. Fail closed on ambiguous or incomplete metadata.
+- Preserve the 0.4.3 two-episode queue limitation, movie singleton playback, generic sitcom behavior and launch-app behavior. Without explicit `user_id`, named cold-start now requires an already signed-in TV session; it does not guess a user.
+- Prepare matching Marketplace/HACS integration **0.4.0**, adding optional `media_type`, `item_id`, `user_id`, `mode` to `play_show`. Update the App/add-on to **0.5.0** and the integration separately, then restart Home Assistant. App updates alone cannot load the new service schema.
+- Add loopback Rust and Python integration-contract tests. Successful command submission is not live playback confirmation; no device installation or playback test is part of this PR. See [voice contract](../VOICE-MEDIA.md).
+
 ## 0.4.3
 
 - Mitigate Jellyfin Android TV HTTP 414 failures caused by server-side expansion of a singleton episode command: send the selected episode and its next available regular episode as two distinct IDs. Preserve the selected episode, resume position, selection priority, and existing authentication.

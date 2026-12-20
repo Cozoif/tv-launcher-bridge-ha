@@ -86,15 +86,36 @@ class BridgeApi:
             "POST", "/watch/sitcom", {"ask": 1 if ask else None, "show": show}, timeout=90
         )
 
-    async def watch(self, show: str, season: int | None = None, episode: int | None = None) -> dict[str, Any]:
+    async def watch(
+        self, show: str = "", season: int | None = None, episode: int | None = None,
+        *, media_type: str | None = None, item_id: str | None = None,
+        user_id: str | None = None, mode: str | None = None,
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/watch", {"show": show, "season": season, "episode": episode}, timeout=90
+            "POST", "/watch", {"show": show, "season": season, "episode": episode,
+            "media_type": media_type, "item_id": item_id, "user_id": user_id, "mode": mode}, timeout=90
         )
 
-    async def jellyfin_play(self, show: str, season: int | None = None, episode: int | None = None) -> dict[str, Any]:
+    async def jellyfin_play(
+        self, show: str = "", season: int | None = None, episode: int | None = None,
+        *, media_type: str | None = None, item_id: str | None = None,
+        user_id: str | None = None, mode: str | None = None,
+    ) -> dict[str, Any]:
         return await self._request(
-            "POST", "/jellyfin/play", {"show": show, "season": season, "episode": episode}, timeout=40
+            "POST", "/jellyfin/play", {"show": show, "season": season, "episode": episode,
+            "media_type": media_type, "item_id": item_id, "user_id": user_id, "mode": mode}, timeout=40
         )
+
+    async def media_catalog(self, user_id: str) -> dict[str, Any]:
+        """Complete user-scoped Movie/Series metadata; never wake or query the TV."""
+        return await self._request("GET", "/jellyfin/catalog", {"user_id": user_id}, timeout=90)
+
+    async def resolve_media(
+        self, show: str, user_id: str, *, media_type: str | None = None, item_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._request("GET", "/jellyfin/resolve", {
+            "show": show, "user_id": user_id, "media_type": media_type, "item_id": item_id,
+        }, timeout=90)
 
     async def adb(self, command: str) -> dict[str, Any]:
         return await self._request("POST", "/adb", json={"command": command})

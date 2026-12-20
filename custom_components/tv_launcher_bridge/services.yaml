@@ -86,20 +86,37 @@ play_sitcom:
 play_show:
   fields:
     show:
-      required: true
       example: "Bluey"
       selector:
         text:
+    media_type:
+      selector:
+        select:
+          options:
+            - Movie
+            - Series
+    item_id:
+      selector:
+        text:
+    user_id:
+      selector:
+        text:
+    mode:
+      selector:
+        select:
+          options:
+            - start
+            - resume
     season:
       selector:
         number:
-          min: 0
+          min: 1
           max: 100
           mode: box
     episode:
       selector:
         number:
-          min: 0
+          min: 1
           max: 999
           mode: box
     turn_on:
