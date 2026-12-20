@@ -974,6 +974,10 @@ mod jellyfin_auth_tests;
 #[path = "jellyfin_sitcom_tests.rs"]
 mod jellyfin_sitcom_tests;
 
+#[cfg(test)]
+#[path = "jellyfin_queue_tests.rs"]
+mod jellyfin_queue_tests;
+
 struct Jellyfin {
     base: String,
     key: String,
@@ -1020,13 +1024,97 @@ impl Jellyfin {
     }
 
     fn play(&self, session: &serde_json::Value, id: &str, label: &str, position: u64) -> Reply {
-        let sid = session["Id"].as_str().unwrap_or("");
-        let mut path = format!("/Sessions/{sid}/Playing?playCommand=PlayNow&itemIds={id}");
+        let sid = session["Id"].as_str().filter(|id| !id.is_empty())
+            .ok_or("the Jellyfin session has no ID")?;
+        let user = session["UserId"].as_str().unwrap_or("");
+        let ids = self.short_play_queue(id, user)?;
+        let mut path = format!("/Sessions/{}/Playing?playCommand=PlayNow&itemIds={}",
+            url_encode(sid), ids.iter().map(|id| url_encode(id)).collect::<Vec<_>>().join(","));
         if position > 0 {
             path.push_str(&format!("&startPositionTicks={position}"));
         }
         self.post(&path)?;
         Ok(format!("Playing {label} on Jellyfin"))
+    }
+
+    // SendPlayCommand expands a singleton Episode when autoplay is enabled. Two
+    // real leaf episodes bypass that branch; never pad with a duplicate/replay.
+    fn short_play_queue(&self, id: &str, user: &str) -> Result<Vec<String>, String> {
+        if id.is_empty() { return Err("the Jellyfin item has no ID".into()); }
+        let response = self.get(&format!(
+            "/Items?ids={}&userId={}&enableImages=false", url_encode(id), url_encode(user)))?;
+        let item = response["Items"].as_array().and_then(|items| items.iter().find(|item| item["Id"].as_str() == Some(id)))
+            .ok_or("Jellyfin did not return the selected item")?;
+        let kind = item["Type"].as_str().ok_or("Jellyfin did not return the item type")?;
+        if kind != "Episode" { return Ok(vec![id.to_string()]); }
+        if user.is_empty() { return Err("the TV Jellyfin session has no signed-in user".into()); }
+        let series = item["SeriesId"].as_str().filter(|id| !id.is_empty())
+            .ok_or("Jellyfin did not return the episode series")?;
+        const PAGE_SIZE: usize = 100;
+        let mut episodes = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut offset = 0;
+        loop {
+            // Fail closed on pathological libraries instead of posting a partial queue.
+            if offset >= 10_000 { return Err("Jellyfin episode pagination exceeded the local safety bound".into()); }
+            let response = self.get(&format!(
+                "/Shows/{}/Episodes?userId={}&isMissing=false&enableImages=false&limit={PAGE_SIZE}&startIndex={offset}",
+                url_encode(series), url_encode(user)))?;
+            let page = response["Items"].as_array().ok_or("Jellyfin did not return an episode list")?;
+            let before = seen.len();
+            for episode in page {
+                if let Some(id) = episode["Id"].as_str() { seen.insert(id.to_string()); }
+            }
+            if !page.is_empty() && seen.len() == before {
+                return Err("Jellyfin episode pagination made no progress".into());
+            }
+            episodes.extend(page.iter().filter(|episode| {
+                episode["Type"].as_str() == Some("Episode")
+                    && episode["SeriesId"].as_str() == Some(series)
+                    && episode["Id"].as_str().is_some_and(|id| !id.is_empty())
+                    && episode["ParentIndexNumber"].as_u64().is_some_and(|n| n > 0)
+                    && episode["IndexNumber"].as_u64().is_some_and(|n| n > 0)
+                    && episode["IsMissing"].as_bool() != Some(true)
+                    && episode["IsVirtualItem"].as_bool() != Some(true)
+                    && episode["LocationType"].as_str() != Some("Virtual")
+            }).cloned());
+            let fetched = offset + page.len();
+            if let Some(total) = response["TotalRecordCount"].as_u64() {
+                if (fetched as u64) >= total { break; }
+                if page.is_empty() { return Err("Jellyfin episode pagination ended before the reported total".into()); }
+            } else if page.len() < PAGE_SIZE { break; }
+            offset = fetched;
+        }
+        episodes.sort_by_key(|episode| (
+            episode["ParentIndexNumber"].as_u64().unwrap(),
+            episode["IndexNumber"].as_u64().unwrap(),
+            episode["Id"].as_str().unwrap().to_string(),
+        ));
+        // Deduplicate repeated records, but refuse conflicting coordinates or
+        // alternate versions at one coordinate instead of selecting by random ID.
+        let mut coordinates = std::collections::BTreeMap::new();
+        let mut identities = std::collections::BTreeMap::new();
+        for episode in &episodes {
+            let id = episode["Id"].as_str().unwrap();
+            let coordinate = (episode["ParentIndexNumber"].as_u64().unwrap(), episode["IndexNumber"].as_u64().unwrap());
+            let end = episode["IndexNumberEnd"].as_u64().unwrap_or(coordinate.1);
+            if end < coordinate.1
+                || coordinates.insert(coordinate, id).is_some_and(|previous| previous != id)
+                || identities.insert(id, (coordinate, end)).is_some_and(|previous| previous != (coordinate, end))
+            {
+                return Err("Jellyfin returned ambiguous episode ordering".into());
+            }
+        }
+        let selected = episodes.iter().find(|episode| episode["Id"].as_str() == Some(id))
+            .ok_or("the selected episode is not an available regular episode")?;
+        let order = |episode: &serde_json::Value| (
+            episode["ParentIndexNumber"].as_u64().unwrap(), episode["IndexNumber"].as_u64().unwrap());
+        let after = (order(selected).0, selected["IndexNumberEnd"].as_u64().unwrap_or(order(selected).1));
+        let next = episodes.iter().find(|episode| episode["Id"].as_str() != Some(id) && order(episode) > after);
+        // Even a final regular episode can have trailing specials in the server's
+        // order. Without a second real episode there is no bounded-play guarantee.
+        let next = next.ok_or("no next regular episode: refusing an auto-expandable singleton queue")?;
+        Ok(vec![id.to_string(), next["Id"].as_str().unwrap().to_string()])
     }
 
     fn find_tv_session(&self, device: &str, require_tv: bool) -> Result<serde_json::Value, String> {

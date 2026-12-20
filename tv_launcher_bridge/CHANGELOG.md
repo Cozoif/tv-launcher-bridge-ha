@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3
+
+- Mitigate Jellyfin Android TV HTTP 414 failures caused by server-side expansion of a singleton episode command: send the selected episode and its next available regular episode as two distinct IDs. Preserve the selected episode, resume position, selection priority, and existing authentication.
+- Build the pair from paginated episode metadata in season/episode order, crossing seasons and skipping specials, missing/virtual entries, duplicates, and the selected episode's multi-episode range. Refuse incomplete or ambiguous metadata without sending a playback command. Non-episode items retain singleton playback after metadata validation.
+- Intentional limitation: the explicit episode queue contains only two episodes. If there is no next eligible regular episode (including a final episode or a one-episode series), refuse playback rather than send an auto-expandable singleton. The next episode is chronological, not filtered by watched status. No configuration migration is required.
+- Add synthetic loopback HTTP regression tests; no device playback is part of these tests. This is a bridge-side workaround based on the upstream server contract, not an end-to-end verification of every installed server/client version or a fix for Android TV's handling of arbitrary oversized queues. Library changes between metadata lookup and playback can still reduce the pair to one server-resolved ID and re-enable expansion.
+
 ## 0.4.2
 
 - Preserve sitcom selection priority: resume an episode first, then Next Up. Only when neither queue contains a sitcom candidate, look for a previously started sitcom in the library.
