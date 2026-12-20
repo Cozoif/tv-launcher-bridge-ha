@@ -66,7 +66,8 @@ class BridgeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             result = await coro
         except BridgeError as err:
             raise HomeAssistantError(str(err)) from err
-        await self.async_request_refresh()
+        if result.get("status") not in {"ambiguous", "not_found"}:
+            await self.async_request_refresh()
         return result
 
 
@@ -109,9 +110,13 @@ SCHEMAS = {
     "play_show": vol.Schema(
         {
             ENTRY: cv.string,
-            vol.Required("show"): cv.string,
-            vol.Optional("season"): vol.Coerce(int),
-            vol.Optional("episode"): vol.Coerce(int),
+            vol.Optional("show", default=""): cv.string,
+            vol.Optional("media_type"): vol.In(["Movie", "Series"]),
+            vol.Optional("item_id"): cv.string,
+            vol.Optional("user_id"): cv.string,
+            vol.Optional("mode"): vol.In(["start", "resume"]),
+            vol.Optional("season"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            vol.Optional("episode"): vol.All(vol.Coerce(int), vol.Range(min=1)),
             vol.Optional("turn_on", default=True): cv.boolean,
         }
     ),
@@ -162,10 +167,11 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 case "play_sitcom":
                     r = await c.run(api.watch_sitcom(d["ask"], d.get("show")))
                 case "play_show":
+                    media = {k: d[k] for k in ("media_type", "item_id", "user_id", "mode") if k in d}
                     if d["turn_on"]:
-                        r = await c.run(api.watch(d["show"], d.get("season"), d.get("episode")))
+                        r = await c.run(api.watch(d["show"], d.get("season"), d.get("episode"), **media))
                     else:
-                        r = await c.run(api.jellyfin_play(d["show"], d.get("season"), d.get("episode")))
+                        r = await c.run(api.jellyfin_play(d["show"], d.get("season"), d.get("episode"), **media))
                 case "open_link":
                     r = await c.run(api.link(d["url"], d.get("app")))
                 case "search":

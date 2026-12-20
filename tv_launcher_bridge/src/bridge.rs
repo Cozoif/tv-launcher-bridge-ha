@@ -734,22 +734,14 @@ impl Bridge {
     }
 
     pub fn jellyfin_play(&self, show: &str, season: Option<u32>, episode: Option<u32>) -> Reply {
-        let (jf, device) = self.jellyfin()?;
-        let session = jf.find_tv_session(&device, false)?;
-        let user = session["UserId"].as_str().unwrap_or("");
-        let item = jf.find_item(show, user)?;
-        let id = item["Id"].as_str().unwrap_or("");
-        let (play_id, what) = if item["Type"].as_str() == Some("Series") {
-            jf.pick_episode(id, user, season, episode)?
-        } else {
-            (id.to_string(), item["Name"].as_str().unwrap_or(show).to_string())
-        };
-        jf.play(&session, &play_id, &what, 0)
+        let result = self.media_command(&MediaRequest { show, season, episode, ..Default::default() }, false)?;
+        media_reply(result)
     }
 
-    /// The whole routine: wake the TV, open Jellyfin, play the show.
+    /// Resolve before waking the TV: ambiguous titles must never launch an app.
     pub fn watch(&self, show: &str, season: Option<u32>, episode: Option<u32>) -> Reply {
-        self.with_jellyfin_on_tv(|| self.jellyfin_play(show, season, episode))
+        let result = self.media_command(&MediaRequest { show, season, episode, ..Default::default() }, true)?;
+        media_reply(result)
     }
 
     pub fn watch_sitcom(&self, ask: bool, show: Option<&str>) -> Result<(String, Vec<String>), String> {
@@ -978,6 +970,20 @@ mod jellyfin_sitcom_tests;
 #[path = "jellyfin_queue_tests.rs"]
 mod jellyfin_queue_tests;
 
+#[cfg(test)]
+#[path = "jellyfin_media_tests.rs"]
+mod jellyfin_media_tests;
+
+#[path = "jellyfin_media.rs"]
+mod jellyfin_media;
+pub use jellyfin_media::MediaRequest;
+
+fn media_reply(result: serde_json::Value) -> Reply {
+    let message = result["message"].as_str().unwrap_or("").to_string();
+    if matches!(result["status"].as_str(), Some("playing" | "already_playing")) { Ok(message) }
+    else { Err(format!("{}: {message}", result["status"].as_str().unwrap_or("not_found"))) }
+}
+
 struct Jellyfin {
     base: String,
     key: String,
@@ -1024,13 +1030,17 @@ impl Jellyfin {
     }
 
     fn play(&self, session: &serde_json::Value, id: &str, label: &str, position: u64) -> Reply {
+        self.play_at(session, id, label, (position > 0).then_some(position))
+    }
+
+    fn play_at(&self, session: &serde_json::Value, id: &str, label: &str, position: Option<u64>) -> Reply {
         let sid = session["Id"].as_str().filter(|id| !id.is_empty())
             .ok_or("the Jellyfin session has no ID")?;
         let user = session["UserId"].as_str().unwrap_or("");
         let ids = self.short_play_queue(id, user)?;
         let mut path = format!("/Sessions/{}/Playing?playCommand=PlayNow&itemIds={}",
             url_encode(sid), ids.iter().map(|id| url_encode(id)).collect::<Vec<_>>().join(","));
-        if position > 0 {
+        if let Some(position) = position {
             path.push_str(&format!("&startPositionTicks={position}"));
         }
         self.post(&path)?;
@@ -1139,22 +1149,14 @@ impl Jellyfin {
             .ok_or_else(|| "no Jellyfin app is open and signed in on the TV yet".to_string())
     }
 
+    #[cfg(test)]
     fn find_item(&self, name: &str, user: &str) -> Result<serde_json::Value, String> {
-        let q = format!(
-            "/Items?searchTerm={}&IncludeItemTypes=Series,Movie,Episode,MusicAlbum&Recursive=true&Limit=10{}",
-            url_encode(name.trim()),
-            if user.is_empty() { String::new() } else { format!("&userId={user}") }
-        );
-        let res = self.get(&q)?;
-        let items = res["Items"].as_array().cloned().unwrap_or_default();
-        let want = name.trim().to_lowercase();
-        items
-            .iter()
-            .find(|i| i["Name"].as_str().unwrap_or("").to_lowercase() == want)
-            .or_else(|| items.iter().find(|i| i["Type"].as_str() == Some("Series")))
-            .or_else(|| items.first())
-            .cloned()
-            .ok_or_else(|| format!("couldn't find \"{}\" in your Jellyfin library", name.trim()))
+        let resolution = self.resolve_media(name, user, None, None)?;
+        if resolution["status"] != "resolved" {
+            return Err(format!("{}: {}", resolution["status"].as_str().unwrap_or("not_found"), resolution["message"].as_str().unwrap_or("")));
+        }
+        let item = &resolution["item"];
+        Ok(serde_json::json!({"Id":item["item_id"], "Name":item["name"], "Type":item["media_type"]}))
     }
 
     fn episode_label(episode: &serde_json::Value) -> String {
@@ -1318,31 +1320,4 @@ impl Jellyfin {
         Ok(options)
     }
 
-    fn pick_episode(
-        &self,
-        series: &str,
-        user: &str,
-        season: Option<u32>,
-        episode: Option<u32>,
-    ) -> Result<(String, String), String> {
-        let uq = if user.is_empty() { String::new() } else { format!("&userId={user}") };
-        if season.is_none() && episode.is_none() {
-            let next = self.get(&format!("/Shows/NextUp?seriesId={series}&Limit=1{uq}"))?;
-            if let Some(e) = next["Items"].as_array().and_then(|a| a.first()) {
-                return Ok((e["Id"].as_str().unwrap_or("").to_string(), Self::episode_label(e)));
-            }
-        }
-        let mut q = format!("/Shows/{series}/Episodes?{}", uq.trim_start_matches('&'));
-        if let Some(s) = season {
-            q.push_str(&format!("&season={s}"));
-        }
-        let eps = self.get(&q)?;
-        let list = eps["Items"].as_array().cloned().unwrap_or_default();
-        let e = match episode {
-            Some(n) => list.iter().find(|e| e["IndexNumber"].as_u64() == Some(n as u64)),
-            None => list.first(),
-        }
-        .ok_or_else(|| "couldn't find that episode".to_string())?;
-        Ok((e["Id"].as_str().unwrap_or("").to_string(), Self::episode_label(e)))
-    }
 }

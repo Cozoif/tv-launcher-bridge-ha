@@ -4,6 +4,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::bridge::{Bridge, Reply};
 
+#[cfg(test)]
+#[path = "server_media_tests.rs"]
+mod server_media_tests;
+
 pub struct ApiServer {
     server: Mutex<Option<Arc<tiny_http::Server>>>,
 }
@@ -143,6 +147,47 @@ fn handle(b: &Bridge, mut req: tiny_http::Request) {
             respond(req, 401, json_reply(false, "wrong or missing token", None));
             return;
         }
+    }
+
+    // Metadata endpoints never contact the TV and only permit GET. Named playback
+    // resolves before any wake/launch and returns clarification as an ordinary response.
+    if matches!(seg.as_slice(), ["jellyfin", "catalog"] | ["jellyfin", "resolve"] | ["jellyfin", "play"] | ["watch"]) {
+        let metadata = matches!(seg.as_slice(), ["jellyfin", "catalog"] | ["jellyfin", "resolve"]);
+        if metadata && req.method() != &tiny_http::Method::Get {
+            respond(req, 405, json_reply(false, "use GET for metadata", None));
+            return;
+        }
+        let show = get("show").unwrap_or_default();
+        let kind = get("media_type");
+        let id = get("item_id");
+        let user = get("user_id");
+        let mode = get("mode");
+        let parse_number = |name| -> Result<Option<u32>, String> {
+            get(name).map(|v| v.parse::<u32>().ok().filter(|n| *n > 0)
+                .ok_or_else(|| format!("{name} must be a positive integer"))).transpose()
+        };
+        let numbers = parse_number("season").and_then(|s| parse_number("episode").map(|e| (s,e)));
+        let (season, episode) = match numbers {
+            Ok(v) => v,
+            Err(e) => { respond(req,400,json_reply(false,&e,None)); return; }
+        };
+        let request = crate::bridge::MediaRequest {
+            show:&show, media_type:kind.as_deref(), item_id:id.as_deref(), user_id:user.as_deref(),
+            mode:mode.as_deref(), season, episode,
+        };
+        let result = match seg.as_slice() {
+            ["jellyfin", "catalog"] => b.media_catalog_json(user.as_deref().unwrap_or("")),
+            ["jellyfin", "resolve"] => b.media_resolve_json(&request),
+            _ => b.media_command(&request, seg.as_slice() == ["watch"]),
+        };
+        match result {
+            Ok(extra) => {
+                let message = extra["message"].as_str().unwrap_or("Jellyfin catalog").to_string();
+                respond(req,200,json_reply(true,&message,Some(extra)));
+            }
+            Err(e) => respond(req,500,json_reply(false,&e,None)),
+        }
+        return;
     }
 
     let num = |name: &str| get(name).and_then(|v| v.trim().parse::<u32>().ok());

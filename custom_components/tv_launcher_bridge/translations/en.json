@@ -85,7 +85,23 @@
       "fields": {
         "show": {
           "name": "Show or film",
-          "description": "Name as it appears in Jellyfin."
+          "description": "Full title or a unique sequence of title words. Ambiguous names ask for clarification."
+        },
+        "media_type": {
+          "name": "Media type",
+          "description": "Movie or Series; limits the allowed candidates."
+        },
+        "item_id": {
+          "name": "Jellyfin item ID",
+          "description": "Stable Movie/Series ID from the user-scoped catalog. No title fallback."
+        },
+        "user_id": {
+          "name": "Jellyfin user ID",
+          "description": "Use for safe resolution before waking a closed TV app. The TV must sign in as this user."
+        },
+        "mode": {
+          "name": "Start or resume",
+          "description": "Start explicitly restarts at zero ticks. For Series, omit or resume preserves current playback, then Continue Watching, Next Up and episode history. For Movie, omit leaves the position unspecified."
         },
         "season": {
           "name": "Season",
