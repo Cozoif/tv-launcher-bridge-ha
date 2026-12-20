@@ -141,7 +141,7 @@ fn media_catalog_refuses_incomplete_or_conflicting_metadata() {
 fn media_series_resume_preserves_ticks_and_short_queue() {
     for mode in [None, Some("resume")] {
     let episode = json!({"Id":"ep","Name":"Pilot","Type":"Episode","SeriesId":"series","SeriesName":"Show",
-        "ParentIndexNumber":1,"IndexNumber":1,"UserData":{"PlaybackPositionTicks":987654}});
+        "ParentIndexNumber":1,"IndexNumber":1,"UserData":{"Played":false,"PlaybackPositionTicks":987654}});
     let next = json!({"Id":"next","Type":"Episode","SeriesId":"series","ParentIndexNumber":1,"IndexNumber":2});
     let (jf, worker) = fixture(vec![
         series_catalog(),
@@ -443,6 +443,115 @@ fn media_incomplete_regular_metadata_cannot_silently_disappear_from_resume() {
         },false).unwrap_err();
         assert!(error.contains("incomplete episode metadata"),"{error}");
         assert!(worker.join().unwrap().iter().all(|r| r.starts_with("GET ")));
+    }
+}
+
+// Exercise the real command preflight, including turn_on=true. The shared
+// loopback server records companion traffic too, so no launch/POST can hide.
+#[test]
+fn media_movie_resume_rejects_unknown_progress_before_launch() {
+    for data in invalid_progress().into_iter().take(8) {
+        let movie = json!({"Id":"movie","Name":"Film","Type":"Movie", "UserData":data});
+        let (jf, worker) = fixture(vec![json!({"Items":[movie]}), json!({})]);
+        let bridge = super::Bridge::new(crate::config::Config {
+            companion_token:"synthetic-companion-token-for-loopback-only".into(), companion_url:jf.base.clone(), jellyfin_url:jf.base, jellyfin_api_key:jf.key,
+            ..Default::default()
+        });
+        let result = bridge.media_command(&super::MediaRequest {
+            show:"film",user_id:Some("user"),mode:Some("resume"),..Default::default()
+        },true);
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(),1,"unexpected traffic: {requests:?}");
+        assert!(result.unwrap_err().contains("progress"));
+        assert!(requests[0].contains("enableUserData=true"));
+    }
+}
+
+fn invalid_progress() -> Vec<Value> {
+    vec![Value::Null, json!({}), json!({"Played":false}),
+        json!({"Played":false,"PlaybackPositionTicks":null}),
+        json!({"Played":false,"PlaybackPositionTicks":-1}),
+        json!({"Played":false,"PlaybackPositionTicks":"0"}),
+        json!({"Played":false,"PlaybackPositionTicks":1.5}),
+        json!({"Played":false,"PlaybackPositionTicks":true}),
+        json!({"PlaybackPositionTicks":123}),
+        json!({"Played":null,"PlaybackPositionTicks":123}),
+        json!({"Played":"false","PlaybackPositionTicks":123})]
+}
+
+#[test]
+fn media_resume_episode_rejects_unknown_progress() { reject_episode_progress("Resume"); }
+#[test]
+fn media_nextup_rejects_unknown_progress() { reject_episode_progress("NextUp"); }
+#[test]
+fn media_explicit_episode_rejects_unknown_progress() { reject_episode_progress("Explicit"); }
+
+fn reject_episode_progress(source: &str) {
+        for data in invalid_progress() {
+            let mut broken = regular("broken",1,1,false);
+            broken["UserData"] = data.clone();
+            let mut pages = vec![series_catalog()];
+            if source != "Explicit" { pages.push(tv(Value::Null,false)); }
+            if source != "Resume" { pages.push(json!({"Items":[]})); }
+            pages.push(json!({"Items":[broken,regular("later",1,2,false)]}));
+            let expected = pages.len();
+            // Catch a fallback GET, POST or companion request as well as the error.
+            pages.push(json!({}));
+            let (jf, worker) = fixture(pages);
+            let bridge = super::Bridge::new(crate::config::Config {
+                companion_token:"synthetic-companion-token-for-loopback-only".into(), companion_url:jf.base.clone(),jellyfin_url:jf.base,jellyfin_api_key:jf.key,
+                ..Default::default()
+            });
+            let result = bridge.media_command(&super::MediaRequest {
+                show:"show",user_id:Some("user"),
+                season:if source == "Explicit" { Some(1) } else { None },
+                episode:if source == "Explicit" { Some(1) } else { None },
+                ..Default::default()
+            },true);
+            let requests = worker.join().unwrap();
+            assert_eq!(requests.len(),expected,"{source} {data}: {requests:?}");
+            let error = result.unwrap_err();
+            assert!(error.contains("progress"),"{source} {data}: {error}");
+            assert!(requests.iter().all(|r| r.starts_with("GET ") && !r.contains(" /status ")));
+        }
+}
+
+#[test]
+fn media_explicit_zero_progress_is_valid_and_preserves_resume_identity() {
+    for source in ["Movie", "Resume", "NextUp", "Explicit", "Start"] {
+        let chosen = regular("chosen",1,1,false);
+        let next = regular("next",1,2,false);
+        let mut pages = if source == "Movie" {
+            vec![json!({"Items":[{"Id":"movie","Name":"Film","Type":"Movie",
+                "UserData":{"PlaybackPositionTicks":0}}]})]
+        } else { vec![series_catalog()] };
+        match source {
+            "Resume" => pages.extend([tv(Value::Null,false),json!({"Items":[chosen.clone()]})]),
+            "NextUp" => pages.extend([tv(Value::Null,false),json!({"Items":[]}),json!({"Items":[chosen.clone()]})]),
+            "Explicit" => pages.extend([json!({"Items":[]}),json!({"Items":[chosen.clone()]})]),
+            "Start" => {
+                let mut no_history = chosen.clone(); no_history["UserData"] = Value::Null;
+                pages.push(json!({"Items":[no_history]}));
+            }
+            _ => {}
+        }
+        pages.push(tv(Value::Null,false));
+        if source == "Movie" { pages.push(json!({"Items":[{"Id":"movie","Type":"Movie"}]})); }
+        else { pages.extend([json!({"Items":[chosen.clone()]}),json!({"Items":[chosen,next]})]); }
+        pages.push(json!({}));
+        let (jf, worker) = fixture(pages);
+        let result = series_bridge(jf).media_command(&super::MediaRequest {
+            show:if source == "Movie" { "film" } else { "show" },user_id:Some("user"),
+            mode:Some(if source == "Start" { "start" } else { "resume" }),
+            season:if source == "Explicit" { Some(1) } else { None },
+            episode:if source == "Explicit" { Some(1) } else { None },
+            ..Default::default()
+        },false);
+        let requests = worker.join().unwrap();
+        assert_eq!(result.unwrap()["status"],"playing","{source}");
+        assert!(requests.last().unwrap().starts_with("POST /Sessions/session/Playing?"));
+        assert!(requests.last().unwrap().contains("startPositionTicks=0"),"{source}");
+        if source == "Resume" { assert!(!requests.iter().any(|r| r.contains("/Shows/NextUp"))); }
     }
 }
 

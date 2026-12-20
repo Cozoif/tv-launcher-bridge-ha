@@ -65,7 +65,9 @@ tranzacțional: între citire și redare pot exista schimbări pe server.
   vechiul cold-start). Nu se ghicește utilizatorul și nu se alege un client non-TV.
 - Pentru **seriale**, `mode` omis are acum aceeași intenție ca `mode:resume`:
   fără episod explicit, preferă sesiunea TV a aceluiași utilizator care redă serialul,
-  apoi Continue Watching cu ticks > 0, apoi Next Up valid, apoi istoricul episoadelor.
+  apoi Continue Watching cu progres explicit valid (inclusiv zero), apoi Next Up valid,
+  apoi istoricul episoadelor. Un episod Continue Watching cu zero explicit rămâne
+  același episod; nu este sărit prin fallback la Next Up.
   Un serial deja pornit ajunge la primul episod regulat explicit nevizionat în
   ordine numerică sezon/episod; un serial neînceput la primul regulat. Lipsa istoricului
   explicit nu este interpretată ca „neînceput”; metadatele ambigue/incomplete opresc redarea.
@@ -87,6 +89,12 @@ tranzacțional: între citire și redare pot exista schimbări pe server.
   nu devin ținte implicite. Paginarea se termină înainte de alegere.
 - Pentru **filme**, politica rămâne neschimbată: `mode` omis nu trimite ticks,
   `mode:resume` folosește progresul din catalog, `mode:start` trimite zero.
+- Resume cere `PlaybackPositionTicks` întreg nenegativ explicit; pentru episoade
+  cere și `Played` boolean explicit. Lipsă/null, tip greșit, valori negative sau
+  fracționare sunt refuzate înainte de launch/POST. Un candidat Continue Watching
+  invalid nu este sărit spre Next Up; Next Up necunoscut nu devine „nevizionat”.
+  Zero explicit este valid; numai `start` poate ignora istoricul lipsă.
+  Catalogul și paginile de episoade cer deja `enableUserData=true`.
 - Rezultat comandă acceptată: `ok:true, status:"playing", message:"…", item:{…}, choices:[]`.
   `playing` confirmă acceptarea comenzii HTTP, nu verifică redarea efectivă sau progresul
   pe TV. Mesajele istorice de succes nu reprezintă o confirmare live; verificarea

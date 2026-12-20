@@ -85,7 +85,8 @@ impl Bridge {
         let (play_id, label, position) = if movie {
             let position = if request.mode == Some("resume") {
                 catalog.iter().find(|i| i["Id"].as_str() == Some(id))
-                    .and_then(|i| i["UserData"]["PlaybackPositionTicks"].as_u64()).unwrap_or(0)
+                    .and_then(|i| i["UserData"]["PlaybackPositionTicks"].as_u64())
+                    .ok_or("Jellyfin movie progress is incomplete or invalid; refusing to reset")?
             } else { 0 };
             (id.to_string(), selected["name"].as_str().unwrap().to_string(), position)
         } else if let Some(resumed) = resumed { resumed } else {
@@ -151,6 +152,13 @@ fn normalized(s: &str) -> String {
         .filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+fn episode_progress(item: &Value) -> Result<(bool, u64), String> {
+    let played = item["UserData"]["Played"].as_bool();
+    let ticks = item["UserData"]["PlaybackPositionTicks"].as_u64();
+    played.zip(ticks).ok_or_else(||
+        "Jellyfin episode progress is incomplete or invalid; refusing to guess".into())
+}
+
 pub(super) fn media_summary(item: &Value) -> Value {
     json!({"item_id":item["Id"], "name":item["Name"],
         "media_type":item["Type"], "year":item["ProductionYear"]})
@@ -186,15 +194,19 @@ impl Jellyfin {
             return Err("Jellyfin Next Up returned an episode outside the selected series".into());
         }
         let episodes = ordered_regular(items, series)?;
-        Ok(episodes.into_iter().find(|e| e["UserData"]["Played"].as_bool() != Some(true)
-            && season.is_none_or(|n| e["ParentIndexNumber"].as_u64() == Some(n as u64))))
+        for e in episodes.into_iter().filter(|e|
+            season.is_none_or(|n| e["ParentIndexNumber"].as_u64() == Some(n as u64)))
+        {
+            if !episode_progress(&e)?.0 { return Ok(Some(e)); }
+        }
+        Ok(None)
     }
 
     fn select_episode(&self, series: &str, user: &str, season: Option<u32>, episode: Option<u32>, start: bool) -> Result<(String, String, u64), String> {
         if !start && episode.is_none() {
             if let Some(e) = self.next_up_episode(series, user, season)? {
                 return Ok((e["Id"].as_str().unwrap().to_string(), Self::episode_label(&e),
-                    e["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0)));
+                    episode_progress(&e)?.1));
             }
         }
         let items = self.episode_pages(&format!(
@@ -218,7 +230,7 @@ impl Jellyfin {
             { return Err("Jellyfin episode viewing history is incomplete; refusing to guess".into()); }
             candidates.into_iter().find(|e| e["UserData"]["Played"].as_bool() == Some(false))
         }.ok_or("couldn't find an available unplayed regular episode")?;
-        let position = if start { 0 } else { selected["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0) };
+        let position = if start { 0 } else { episode_progress(selected)?.1 };
         Ok((selected["Id"].as_str().unwrap().to_string(), Self::episode_label(selected), position))
     }
 
@@ -227,12 +239,14 @@ impl Jellyfin {
             "/UserItems/Resume?userId={}&includeItemTypes=Episode&enableUserData=true&enableImages=false",
             super::url_encode(user)))?;
         let episodes = ordered_regular(items, series)?;
-        let candidates: Vec<_> = episodes.iter().filter(|item| {
+        let mut candidates = Vec::new();
+        for item in episodes.iter().filter(|item| {
             season.is_none_or(|n| item["ParentIndexNumber"].as_u64() == Some(n as u64))
                 && episode.is_none_or(|n| item["IndexNumber"].as_u64() == Some(n as u64))
-                && item["UserData"]["Played"].as_bool() != Some(true)
-                && item["UserData"]["PlaybackPositionTicks"].as_u64().unwrap_or(0) > 0
-        }).collect();
+        }) {
+            let (played, _) = episode_progress(item)?;
+            if !played { candidates.push(item); }
+        }
         if candidates.len() > 1 { return Err("ambiguous Continue Watching episodes; specify season and episode".into()); }
         Ok(candidates.first().map(|item| (item["Id"].as_str().unwrap().to_string(),
             Self::episode_label(item), item["UserData"]["PlaybackPositionTicks"].as_u64().unwrap())))
