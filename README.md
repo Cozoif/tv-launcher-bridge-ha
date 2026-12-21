@@ -8,7 +8,9 @@ Control a Chromecast with Google TV from Home Assistant over wireless ADB.
 
 See [bridge setup and pairing](tv_launcher_bridge/DOCS.md).
 
-Prepared voice-media support: App/add-on **0.5.0** plus Marketplace/HACS
-integration **0.4.0**. Both components must be updated separately after release;
-restart Home Assistant after updating the integration. See the [voice-media API
-and rollout contract](VOICE-MEDIA.md). These versions are not yet released.
+Prepared voice-media resume-or-start fix: App/add-on **0.5.1** plus Marketplace/HACS
+integration **0.4.0**. If integration 0.4.0 is already installed, only the backend
+needs this fix; no schema update or HA restart is required solely for 0.5.1.
+Older integrations require a separate integration update and Home Assistant restart.
+See the [voice-media API and rollout contract](VOICE-MEDIA.md). The 0.5.1 backend
+fix is pending review, not deployed.

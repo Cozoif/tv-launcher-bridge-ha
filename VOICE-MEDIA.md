@@ -1,7 +1,7 @@
-# Contract pentru comenzi vocale locale Jellyfin (propunere 0.5.0)
+# Contract pentru comenzi vocale locale Jellyfin (fix 0.5.1, în review)
 
 Acest contract nu instalează comenzi HA și nu schimbă SpeechToPhrase, serverul Jellyfin,
-autoplay sau autentificarea. Add-on: **0.5.0**; integrare HACS: **0.4.0**.
+autoplay sau autentificarea. Add-on necesar pentru semantica de mai jos: **0.5.1**; integrare HACS: **0.4.0**.
 Versiunile sunt pregătite pe ramura PR, nu publicate ca release.
 
 ## Sincronizare numai prin GET
@@ -66,17 +66,18 @@ tranzacțional: între citire și redare pot exista schimbări pe server.
 - Pentru **seriale**, `mode` omis are acum aceeași intenție ca `mode:resume`:
   fără episod explicit, preferă sesiunea TV a aceluiași utilizator care redă serialul,
   apoi Continue Watching cu progres explicit valid (inclusiv zero), apoi Next Up valid,
-  apoi istoricul episoadelor. Un episod Continue Watching cu zero explicit rămâne
-  același episod; nu este sărit prin fallback la Next Up.
-  Un serial deja pornit ajunge la primul episod regulat explicit nevizionat în
-  ordine numerică sezon/episod; un serial neînceput la primul regulat. Lipsa istoricului
-  explicit nu este interpretată ca „neînceput”; metadatele ambigue/incomplete opresc redarea.
+  apoi **primul episod regulat în ordine numerică sezon/episod la ticks zero**.
+  Un episod Continue Watching cu zero explicit rămâne același episod; nu este sărit
+  prin fallback la Next Up. Fallback-ul după liste Resume/Next Up valide și goale
+  ignoră istoricul watched/unplayed, chiar dacă serialul a fost început sau terminat.
+  Nu caută primul nevizionat. Metadata de identitate/ordine/paginare rămâne obligatorie;
+  progresul necunoscut dintr-un candidat Resume/Next Up nu este o listă goală.
 - Dacă serialul rulează deja, răspunsul este `status:"already_playing"` și
   `episode_id`; nu se trimite PlayNow și nu se schimbă poziția/coada. Dacă aceeași
   sesiune este în pauză, se trimite numai `POST /Sessions/{id}/Playing/Unpause`,
   păstrând poziția reală și coada, cu răspuns `status:"playing"`. Nu se folosește
   sesiunea altui client/serial/utilizator; schimbarea utilizatorului TV este refuzată.
-- `mode:start` este singurul reset intenționat: trimite `startPositionTicks=0`.
+- `mode:start` forțează resetul: trimite `startPositionTicks=0`, chiar dacă există continuare.
   Pentru serial fără episod alege primul regulat (din sezonul explicit, dacă există),
   ignorând current/Continue Watching/Next Up. Cu `season` și `episode` alege exact
   coordonatele cerute, chiar dacă serverul întoarce și alte sezoane.
@@ -87,21 +88,29 @@ tranzacțional: între citire și redare pot exista schimbări pe server.
 - `season` și `episode` restrâng selecția și sunt întregi pozitivi, numai pentru seriale.
   Specialele (sezon/episod 0), episoadele missing/virtual și ordonările conflictuale
   nu devin ținte implicite. Paginarea se termină înainte de alegere.
-- Pentru **filme**, politica rămâne neschimbată: `mode` omis nu trimite ticks,
-  `mode:resume` folosește progresul din catalog, `mode:start` trimite zero.
+- Pentru **filme**, `mode` omis și `mode:resume` caută Continue Watching în
+  `/UserItems/Resume` pentru utilizatorul și Movie ID-ul selectat. Un candidat valid
+  păstrează ticks (inclusiv zero explicit); dacă lipsește, progresul explicit valid
+  din catalog este folosit: pozitiv reia, zero începe. Dacă niciuna din surse nu
+  stabilește progres valid, refuză înainte de launch; absența progresului nu devine zero.
+  Un candidat Resume invalid/ambiguu este refuzat chiar dacă în catalog există zero.
+  `mode:start` ocolește Resume și trimite explicit zero. **Next Up nu se aplică filmelor.**
+  Protecția current-matching/Unpause existentă este pentru seriale; acest fix nu
+  introduce un no-op pentru un film deja în redare.
 - Resume cere `PlaybackPositionTicks` întreg nenegativ explicit; pentru episoade
   cere și `Played` boolean explicit. Lipsă/null, tip greșit, valori negative sau
   fracționare sunt refuzate înainte de launch/POST. Un candidat Continue Watching
   invalid nu este sărit spre Next Up; Next Up necunoscut nu devine „nevizionat”.
-  Zero explicit este valid; numai `start` poate ignora istoricul lipsă.
+  Zero explicit este valid. După Resume/Next Up goale pentru seriale, istoricul nu
+  este folosit pentru alegere și poate lipsi; aceasta nu relaxează validarea candidaților.
   Catalogul și paginile de episoade cer deja `enableUserData=true`.
 - Rezultat comandă acceptată: `ok:true, status:"playing", message:"…", item:{…}, choices:[]`.
   `playing` confirmă acceptarea comenzii HTTP, nu verifică redarea efectivă sau progresul
   pe TV. Mesajele istorice de succes nu reprezintă o confirmare live; verificarea
   end-to-end rămâne manuală. `already_playing` reflectă sesiunea citită la preflight.
   `already_playing` este tot succes, nu eroare, inclusiv în wrapperul legacy.
-- Generatorul vocal trebuie să omită `mode` sau să trimită `resume` pentru „redă /
-  continuă serialul”; să trimită `start` **numai** la cerere explicită de început.
+- Generatorul vocal trebuie să omită `mode` sau să trimită `resume` pentru
+  „pornește <titlu>”; să trimită `start` **numai** la cerere explicită de început.
   Schema HTTP/HA nu adaugă parametri și nu impune implicit `start`.
 - `ambiguous` sau `not_found` întorc același contract ca resolve, fără wake, launch
   sau POST Jellyfin. Nici integrarea HA nu face refresh TV pentru aceste rezultate.
@@ -147,11 +156,12 @@ noile câmpuri; actualizarea exclusivă a add-on-ului nu schimbă schema HA înc
 
 ## Compatibilitate și rollout (după review/merge, separat)
 
-1. Actualizează mai întâi App/add-on la **0.5.0**. Păstrează tokenul și configurarea
+1. Actualizează mai întâi App/add-on la **0.5.1**. Păstrează tokenul și configurarea
    existente; nu este necesară migrarea autentificării. Nu activa noile comenzi încă.
 2. Actualizează separat integrarea prin Marketplace/HACS la **0.4.0**, apoi
-   restartează Home Assistant pentru încărcarea schemei noi. Actualizarea numai a
-   App-ului nu expune câmpurile în HA; backend-ul vechi nu garantează interpretarea
+   restartează Home Assistant pentru încărcarea schemei noi. Dacă integrarea 0.4.0
+   este deja instalată, fixul 0.5.1 nu necesită alt update de integrare sau restart HA.
+   Pentru integrările mai vechi, actualizarea numai a App-ului nu expune câmpurile în HA; backend-ul vechi nu garantează interpretarea
    noilor câmpuri, deci nu folosi integrarea nouă pentru comenzi vocale tipizate
    până când App-ul nu este actualizat.
 3. Sincronizează catalogul GET cu `user_id` explicit, apoi generează aliasurile local.

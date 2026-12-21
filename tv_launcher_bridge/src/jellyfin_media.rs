@@ -83,10 +83,10 @@ impl Bridge {
             jf.resumable_episode(id, &user, request.season, request.episode)?
         } else { None };
         let (play_id, label, position) = if movie {
-            let position = if request.mode == Some("resume") {
-                catalog.iter().find(|i| i["Id"].as_str() == Some(id))
-                    .and_then(|i| i["UserData"]["PlaybackPositionTicks"].as_u64())
-                    .ok_or("Jellyfin movie progress is incomplete or invalid; refusing to reset")?
+            let position = if request.mode != Some("start") {
+                let known_position = catalog.iter().find(|i| i["Id"].as_str() == Some(id))
+                    .and_then(|i| i["UserData"]["PlaybackPositionTicks"].as_u64());
+                jf.movie_position(id, &user, known_position)?
             } else { 0 };
             (id.to_string(), selected["name"].as_str().unwrap().to_string(), position)
         } else if let Some(resumed) = resumed { resumed } else {
@@ -97,7 +97,7 @@ impl Bridge {
             if session["UserId"].as_str() != Some(user.as_str()) {
                 return Err("the TV Jellyfin user changed; refusing playback".into());
             }
-            let message = jf.play_at(&session, &play_id, &label, if !movie { Some(position) } else { request.mode.map(|_| position) })?;
+            let message = jf.play_at(&session, &play_id, &label, Some(position))?;
             Ok(message)
         };
         let message = if turn_on { self.with_jellyfin_on_tv(play)? } else { play()? };
@@ -165,6 +165,24 @@ pub(super) fn media_summary(item: &Value) -> Value {
 }
 
 impl Jellyfin {
+    fn movie_position(&self, movie: &str, user: &str, known_position: Option<u64>) -> Result<u64, String> {
+        let items = self.episode_pages(&format!(
+            "/UserItems/Resume?userId={}&includeItemTypes=Movie&enableUserData=true&enableImages=false",
+            super::url_encode(user)))?;
+        let candidates: Vec<_> = items.iter().filter(|item| item["Id"].as_str() == Some(movie)).collect();
+        if candidates.len() > 1 { return Err("ambiguous Continue Watching movie metadata; refusing playback".into()); }
+        if let Some(item) = candidates.first() {
+            if item["Type"] != "Movie" || item["IsMissing"].as_bool() == Some(true)
+                || item["IsVirtualItem"].as_bool() == Some(true) || item["LocationType"] == "Virtual"
+            { return Err("Jellyfin returned invalid Continue Watching movie metadata".into()); }
+            return item["UserData"]["PlaybackPositionTicks"].as_u64()
+                .ok_or_else(|| "Jellyfin movie progress is incomplete or invalid; refusing to reset".into());
+        }
+        // No Continue Watching entry: known positive progress resumes; explicit
+        // zero starts. Absence of both sources is unknown, never an implicit zero.
+        known_position.ok_or_else(|| "Jellyfin movie progress is incomplete or invalid; refusing to reset".into())
+    }
+
     // Read every page before making an ordering decision; never trust server order.
     fn episode_pages(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut items = Vec::new();
@@ -222,15 +240,12 @@ impl Jellyfin {
         }).collect();
         // Episode numbers repeat across seasons; do not guess an unstated season.
         if episode.is_some() && candidates.len() != 1 { return Err("episode selection is missing or ambiguous; specify season and episode".into()); }
-        let selected = if start || episode.is_some() { candidates.first().copied() } else {
-            // Played=false on a Series is not proof of no viewing history.
-            // Require explicit episode-level user data, including zero ticks.
-            if episodes.iter().any(|e| e["UserData"]["Played"].as_bool().is_none()
-                || e["UserData"]["PlaybackPositionTicks"].as_u64().is_none())
-            { return Err("Jellyfin episode viewing history is incomplete; refusing to guess".into()); }
-            candidates.into_iter().find(|e| e["UserData"]["Played"].as_bool() == Some(false))
-        }.ok_or("couldn't find an available unplayed regular episode")?;
-        let position = if start { 0 } else { episode_progress(selected)?.1 };
+        // Resume and NextUp are authoritative continuation sources. If both are
+        // empty, a named title starts at its first regular numeric coordinate,
+        // even when watched flags/history contain gaps (not first-unplayed).
+        let selected = candidates.first().copied()
+            .ok_or("couldn't find an available regular episode")?;
+        let position = if start || episode.is_none() { 0 } else { episode_progress(selected)?.1 };
         Ok((selected["Id"].as_str().unwrap().to_string(), Self::episode_label(selected), position))
     }
 

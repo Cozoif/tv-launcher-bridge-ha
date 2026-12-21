@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1 (prepared; pending review, not deployed)
+
+- Named Series with omitted mode or `resume`: keep matching current TV playback (Unpause only when paused), otherwise valid Continue Watching, then valid Next Up. When both queues are empty, start the first available regular numeric season/episode at zero, regardless of watched history; never first-unplayed history. Explicit episode selection remains authoritative.
+- Movie default now matches `resume`: user-scoped Movie Continue Watching ticks, else explicit valid catalog progress (positive resumes, zero starts). Unknown/malformed progress and ambiguous Resume candidates fail closed before launch, even when catalog ticks are zero. No Movie Next Up; no new Movie current-session no-op. Explicit `start` still forces zero.
+- Preserve modern auth, two-episode short queues/final-episode refusal, generic `play_sitcom`, and `launch_app`/“pornește Jellyfin”. Synchronize App config, Cargo package/lock and Docker image label at 0.5.1 (Docker label was stale at 0.4.3).
+- Requires App/add-on **0.5.1** for this semantic fix. Existing Marketplace/HACS integration **0.4.0** is compatible unchanged; no schema bump or HA restart is needed solely for this backend patch. Earlier integrations still need the separate 0.4.0 schema update.
+- Local synthetic Rust HTTP fixtures and Python contract tests only; no merge, release, HA writes, deployment or device playback. Native aarch64 build is not an amd64 add-on image verification.
+
 ## 0.5.0 (prepared; not released)
 
 - Add authenticated GET-only, user-scoped Movie/Series catalog and deterministic exact/whole-word partial title resolution. Ambiguous or missing titles return clarification without launching the TV; stable IDs cannot bypass user or media-type scope.

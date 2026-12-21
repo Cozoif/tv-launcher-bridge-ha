@@ -1,4 +1,5 @@
 //! Local synthetic HTTP fixtures only; no real media server or TV.
+include!("jellyfin_named_title_tests.rs");
 use super::Jellyfin;
 use serde_json::{json, Value};
 use std::{io::{BufRead, BufReader, Write}, net::TcpListener, thread, time::{Duration, Instant}};
@@ -111,7 +112,7 @@ fn media_catalog_paginates_before_deciding_partial_ambiguity() {
 fn media_no_match_and_wrong_user_never_post_or_launch() {
     for (name, status, changed_user) in [("missing","not_found",false),("avatar","",true)] {
         let mut pages = vec![json!({"Items":[{"Id":"m","Name":"Avatar","Type":"Movie"}]})];
-        if changed_user { pages.push(json!([{"Id":"session","UserId":"other","Client":"Android TV","SupportsRemoteControl":true}])); }
+        if changed_user { pages.push(json!({"Items":[]})); pages[0]["Items"][0]["UserData"] = json!({"PlaybackPositionTicks":0}); pages.push(json!([{"Id":"session","UserId":"other","Client":"Android TV","SupportsRemoteControl":true}])); }
         let (jf,worker) = fixture(pages);
         let b = super::Bridge::new(crate::config::Config {jellyfin_url:jf.base, jellyfin_api_key:jf.key,
             companion_url:"http://127.0.0.1:1".into(), ..Default::default()});
@@ -170,27 +171,30 @@ fn media_series_resume_preserves_ticks_and_short_queue() {
 
 #[test]
 fn media_movie_resume_keeps_position_and_singleton_queue() {
-    for (mode, expected) in [("resume", true), ("start", false)] {
-        let (jf, worker) = fixture(vec![
-            json!({"Items":[{"Id":"movie","Name":"Film","Type":"Movie","UserData":{"PlaybackPositionTicks":123456}}]}),
+    for (mode, expected) in [(None, true), (Some("resume"), true), (Some("start"), false)] {
+        let mut pages = vec![json!({"Items":[{"Id":"movie","Name":"Film","Type":"Movie","UserData":{"PlaybackPositionTicks":123456}}]})];
+        if mode != Some("start") { pages.push(json!({"Items":[]})); }
+        pages.extend([
             json!([{"Id":"session","UserId":"user","Client":"Android TV","SupportsRemoteControl":true}]),
             json!({"Items":[{"Id":"movie","Type":"Movie"}]}),
             json!({})
         ]);
+        let (jf, worker) = fixture(pages);
         let bridge = super::Bridge::new(crate::config::Config {
             jellyfin_url: jf.base, jellyfin_api_key: jf.key, ..Default::default()
         });
         let result = bridge.media_command(&super::MediaRequest {
-            show:"film", user_id:Some("user"), media_type:Some("Movie"), mode:Some(mode), ..Default::default()
+            show:"film", user_id:Some("user"), media_type:Some("Movie"), mode, ..Default::default()
         },false).unwrap();
         assert_eq!(result["status"],"playing");
         let requests = worker.join().unwrap();
-        assert_eq!(requests.len(),4);
+        assert_eq!(requests.len(),if mode == Some("start") { 4 } else { 5 });
+        if mode != Some("start") { assert!(requests[1].starts_with("GET /UserItems/Resume?")); }
         let post = requests.last().unwrap().lines().next().unwrap();
         assert!(post.starts_with("POST /Sessions/session/Playing?"));
         assert!(post.contains("itemIds=movie HTTP") || post.contains("itemIds=movie&"));
         assert_eq!(post.contains("startPositionTicks=123456"),expected);
-        if mode == "start" { assert!(post.contains("startPositionTicks=0"), "explicit start must not silently resume"); }
+        if mode == Some("start") { assert!(post.contains("startPositionTicks=0"), "explicit start must not silently resume"); }
         assert!(!requests.iter().any(|r| r.contains("/Shows/")));
     }
 }
@@ -260,13 +264,15 @@ fn media_empty_resume_nextup_skips_specials_missing_virtual_and_watched() {
 }
 
 #[test]
-fn media_history_fallback_uses_earliest_explicit_unplayed_not_listfirst() {
-    for started in [true,false] {
-        let first = regular("first",1,1,started);
-        let chosen = regular("chosen",1,2,false);
-        let next = regular("next",2,1,false);
-        let expected = if started { "chosen,next" } else { "first,chosen" };
-        let selected = if started { chosen.clone() } else { first.clone() };
+fn media_empty_resume_nextup_starts_first_regular_regardless_of_history() {
+    for history in ["started", "all_watched", "unknown"] {
+        let mut first = regular("first",1,1,true);
+        first["UserData"]["PlaybackPositionTicks"] = json!(987654);
+        let chosen = regular("chosen",1,2,history == "all_watched");
+        let next = regular("next",2,1,history == "all_watched");
+        if history == "unknown" { first["UserData"] = Value::Null; }
+        let expected = "first,chosen";
+        let selected = first.clone();
         let mut missing = regular("missing",1,0,false); missing["IsMissing"] = json!(true);
         let episodes = json!({"Items":[regular("special",0,1,false),next,missing,first,chosen]});
         let (jf, worker) = fixture(vec![
@@ -323,11 +329,8 @@ fn media_legacy_reply_accepts_already_playing_as_success() {
 }
 
 #[test]
-fn media_unsafe_history_and_ambiguous_order_never_post() {
-    let mut unknown = regular("unknown",1,1,false); unknown["UserData"] = json!({});
+fn media_ambiguous_order_and_incomplete_pages_never_post() {
     let cases = vec![
-        (vec![json!({"Items":[unknown,regular("later",1,2,false)]})], "history is incomplete"),
-        (vec![json!({"Items":[regular("watched",1,1,true),regular("also_watched",2,1,true)]})], "unplayed regular episode"),
         (vec![json!({"Items":[regular("version_a",1,1,false),regular("version_b",1,1,false)]})], "ambiguous episode"),
         (vec![json!({"Items":[regular("one",1,1,false)],"TotalRecordCount":2}),json!({"Items":[],"TotalRecordCount":2})], "before the reported total"),
     ];
@@ -452,7 +455,7 @@ fn media_incomplete_regular_metadata_cannot_silently_disappear_from_resume() {
 fn media_movie_resume_rejects_unknown_progress_before_launch() {
     for data in invalid_progress().into_iter().take(8) {
         let movie = json!({"Id":"movie","Name":"Film","Type":"Movie", "UserData":data});
-        let (jf, worker) = fixture(vec![json!({"Items":[movie]}), json!({})]);
+        let (jf, worker) = fixture(vec![json!({"Items":[movie]}), json!({"Items":[]}), json!({})]);
         let bridge = super::Bridge::new(crate::config::Config {
             companion_token:"synthetic-companion-token-for-loopback-only".into(), companion_url:jf.base.clone(), jellyfin_url:jf.base, jellyfin_api_key:jf.key,
             ..Default::default()
@@ -461,7 +464,8 @@ fn media_movie_resume_rejects_unknown_progress_before_launch() {
             show:"film",user_id:Some("user"),mode:Some("resume"),..Default::default()
         },true);
         let requests = worker.join().unwrap();
-        assert_eq!(requests.len(),1,"unexpected traffic: {requests:?}");
+        assert_eq!(requests.len(),2,"unexpected traffic: {requests:?}");
+        assert!(requests[1].starts_with("GET /UserItems/Resume?"));
         assert!(result.unwrap_err().contains("progress"));
         assert!(requests[0].contains("enableUserData=true"));
     }
@@ -533,6 +537,7 @@ fn media_explicit_zero_progress_is_valid_and_preserves_resume_identity() {
                 let mut no_history = chosen.clone(); no_history["UserData"] = Value::Null;
                 pages.push(json!({"Items":[no_history]}));
             }
+            "Movie" => pages.push(json!({"Items":[]})),
             _ => {}
         }
         pages.push(tv(Value::Null,false));

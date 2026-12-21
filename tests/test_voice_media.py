@@ -43,6 +43,8 @@ def test_typed_client_preserves_clarification_and_get_metadata():
                 await api.resolve_media("avatar", "user", media_type="Movie")
                 await api.watch("Legacy", 2, 3)
                 await api.watch_sitcom(True)
+                await api.watch("Film", media_type="Movie", item_id="movie", user_id="user")
+                await api.watch("Show", media_type="Series", item_id="series", user_id="user")
         finally:
             await runner.cleanup()
         assert received[0] == ("POST", "/watch", {"show": "avatar", "media_type": "Series", "item_id": "series&id", "user_id": "user", "mode": "resume"}, "Bearer fixture-token")
@@ -51,6 +53,9 @@ def test_typed_client_preserves_clarification_and_get_metadata():
         assert received[3][:3] == ("GET", "/jellyfin/resolve", {"show": "avatar", "user_id": "user", "media_type": "Movie"})
         assert received[4][2] == {"show": "Legacy", "season": "2", "episode": "3"}
         assert received[5][1] == "/watch/sitcom"
+        assert received[6][2] == {"show": "Film", "media_type": "Movie", "item_id": "movie", "user_id": "user"}
+        assert received[7][2] == {"show": "Show", "media_type": "Series", "item_id": "series", "user_id": "user"}
+        assert all("mode" not in received[n][2] for n in (6, 7))
     asyncio.run(run())
 
 
@@ -67,6 +72,8 @@ def schemas():
 def test_actual_service_schema_accepts_legacy_and_typed_media():
     schema = schemas()["play_show"]
     assert schema({"show": "Legacy"})["turn_on"] is True
+    for kind in ("Movie", "Series"):
+        assert "mode" not in schema({"show": "Title", "media_type": kind})
     assert schema({"show": "avatar", "media_type": "Movie", "item_id": "movie", "user_id": "user", "mode": "resume"})["mode"] == "resume"
     assert schema({"item_id": "movie", "media_type": "Movie"})["show"] == ""
     for invalid in [{"show": "x", "media_type": "Episode"}, {"show": "x", "mode": "guess"}, {"show": "x", "season": -1}]:
